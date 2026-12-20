@@ -245,6 +245,10 @@ The process needs access to:
 - the audio device if audible alerts are enabled;
 - network access to Toyota/Lexus connected services.
 
+## Raspberry Pi maintenance automation
+
+Deployment details and requirements for a future Pi-wide app/OS maintenance updater are recorded in [RASPBERRY_PI_MAINTENANCE.md](./RASPBERRY_PI_MAINTENANCE.md). No updater is installed or scheduled by this repository.
+
 ## Error handling
 
 If an API operation fails, the overlay displays either:
