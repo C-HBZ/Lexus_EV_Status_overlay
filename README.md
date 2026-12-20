@@ -102,19 +102,29 @@ The intended user-editable settings are grouped in the configuration area of the
 
 ### Vehicle
 
-```python
-USERNAME = "email@domain.dom"
-PASSWORD = "password"
-VIN = "VINnumber"
-BRAND = "L"
+Credentials are read from `~/.config/lexus-overlay/secrets.env`, outside the repository so script updates do not overwrite them. Create the private directory and file:
+
+```bash
+mkdir -p ~/.config/lexus-overlay
+chmod 700 ~/.config/lexus-overlay
+nano ~/.config/lexus-overlay/secrets.env
 ```
 
-- `USERNAME`: Toyota/Lexus connected-services account email address.
-- `PASSWORD`: account password.
-- `VIN`: full vehicle identification number.
-- `BRAND`: `L` for Lexus.
+Add these entries, replacing the example values:
 
-> **Security note:** the current script stores credentials in plain text. Restrict access to the file and avoid publishing or sharing it. Environment variables or a protected credentials file would be safer for a longer-term deployment.
+```text
+LEXUS_USERNAME="your account email"
+LEXUS_PASSWORD="your account password"
+LEXUS_VIN="your vehicle VIN"
+```
+
+Save the file, then restrict access:
+
+```bash
+chmod 600 ~/.config/lexus-overlay/secrets.env
+```
+
+The script requires all three values and stops with a clear error if the file is missing, incomplete, or accessible by other users. `BRAND` remains configured as `L` in the script. Keep the secrets file private and never commit or share it.
 
 ### Refresh
 

@@ -1,13 +1,61 @@
+import shlex
+import stat
 import sys
+from pathlib import Path
 
 # ===========================================================
 # CONFIGURATION
 # ===========================================================
 
+def load_credentials(secrets_file):
+    if not secrets_file.is_file():
+        raise FileNotFoundError(
+            f"Secrets file not found: {secrets_file}. Create it with mode 600."
+        )
+    if stat.S_IMODE(secrets_file.stat().st_mode) & 0o077:
+        raise PermissionError(
+            f"Secrets file permissions are too open: {secrets_file}. Run chmod 600."
+        )
+
+    required_keys = {"LEXUS_USERNAME", "LEXUS_PASSWORD", "LEXUS_VIN"}
+    credentials = {}
+    for line_number, line in enumerate(secrets_file.read_text().splitlines(), start=1):
+        stripped_line = line.strip()
+        if not stripped_line or stripped_line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise ValueError(f"Invalid secrets file entry on line {line_number}.")
+
+        key, raw_value = line.split("=", 1)
+        key = key.strip()
+        if key not in required_keys:
+            raise ValueError(f"Unexpected key in secrets file on line {line_number}.")
+        try:
+            values = shlex.split(raw_value.strip(), comments=False)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid quoted value in secrets file on line {line_number}."
+            ) from exc
+        if len(values) != 1 or not values[0]:
+            raise ValueError(f"Missing or invalid value on line {line_number}.")
+        credentials[key] = values[0]
+
+    missing_keys = required_keys - credentials.keys()
+    if missing_keys:
+        raise ValueError(
+            "Missing required secrets: " + ", ".join(sorted(missing_keys))
+        )
+    return credentials
+
+
+_credentials = load_credentials(
+    Path.home() / ".config" / "lexus-overlay" / "secrets.env"
+)
+
 # --- Vehicle ---
-USERNAME = "email"
-PASSWORD = "password"
-VIN = "VIN-code"
+USERNAME = _credentials["LEXUS_USERNAME"]
+PASSWORD = _credentials["LEXUS_PASSWORD"]
+VIN = _credentials["LEXUS_VIN"]
 BRAND = "L"
 
 # --- Refresh ---
