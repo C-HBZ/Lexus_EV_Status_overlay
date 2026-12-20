@@ -29,12 +29,12 @@ WINDOW_HEIGHT = 162
 WINDOW_MARGIN_LEFT = 0
 WINDOW_MARGIN_BOTTOM = 0
 
-# --- Sleep schedule ---
-# No Toyota API reads or vehicle refresh requests are made outside this period.
-# Use 24-hour HH:MM values. Overnight schedules such as 22:00 to 07:00 are supported.
-ACTIVE_START_TIME = "06:00"
-ACTIVE_END_TIME = "21:00"
-SLEEP_CHECK_INTERVAL_SECONDS = 60
+# --- API schedule ---
+ACTIVE_START_TIME = "05:00"
+ACTIVE_END_TIME = "22:00"
+WEEKDAY_REDUCED_START_TIME = "09:00"
+WEEKDAY_REDUCED_END_TIME = "15:30"
+WEEKDAY_REDUCED_POLL_INTERVAL_SECONDS = 2 * 60 * 60
 
 # ===========================================================
 
@@ -95,7 +95,7 @@ import os
 import time
 import asyncio
 import subprocess
-from datetime import datetime, time as dt_time
+from datetime import datetime, time as dt_time, timedelta
 from PyQt5.QtWidgets import QApplication, QWidget, QVBoxLayout, QLabel, QFrame
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from pytoyoda import MyT
@@ -129,17 +129,79 @@ def parse_config_time(value):
     return datetime.strptime(value, "%H:%M").time()
 
 
+def local_datetime(day, value):
+    return datetime.combine(day, value).astimezone()
+
+
 def is_within_active_period(now=None):
     now = now or datetime.now().astimezone()
-    current = now.time().replace(tzinfo=None)
+    current = now.time().replace(tzinfo=None, second=0, microsecond=0)
     start = parse_config_time(ACTIVE_START_TIME)
     end = parse_config_time(ACTIVE_END_TIME)
 
     if start == end:
         return True
     if start < end:
-        return start <= current < end
-    return current >= start or current < end
+        return start <= current <= end
+    return current >= start or current <= end
+
+
+def next_api_check_time(now=None, charging=False):
+    now = (now or datetime.now().astimezone()).astimezone()
+    current = now.time().replace(tzinfo=None)
+    start_time = parse_config_time(ACTIVE_START_TIME)
+    end_time = parse_config_time(ACTIVE_END_TIME)
+    start_today = local_datetime(now.date(), start_time)
+    end_today = local_datetime(now.date(), end_time)
+
+    if start_time < end_time:
+        if now < start_today:
+            return start_today
+        if now >= end_today:
+            tomorrow = now.date() + timedelta(days=1)
+            return local_datetime(tomorrow, start_time)
+        active_end = end_today
+    elif start_time > end_time:
+        if end_time < current < start_time:
+            return start_today
+        if current >= start_time:
+            tomorrow = now.date() + timedelta(days=1)
+            active_end = local_datetime(tomorrow, end_time)
+        else:
+            active_end = end_today
+    else:
+        active_end = None
+
+    if active_end is not None and now >= active_end:
+        next_start_date = active_end.date()
+        if start_time < end_time:
+            next_start_date += timedelta(days=1)
+        return local_datetime(next_start_date, start_time)
+
+    reduced_start = parse_config_time(WEEKDAY_REDUCED_START_TIME)
+    reduced_end = parse_config_time(WEEKDAY_REDUCED_END_TIME)
+    in_reduced_period = (
+        now.weekday() < 5 and reduced_start <= current < reduced_end
+    )
+    if in_reduced_period:
+        interval = WEEKDAY_REDUCED_POLL_INTERVAL_SECONDS
+    elif charging:
+        interval = CHARGING_REFRESH_INTERVAL_SECONDS
+    else:
+        interval = TOYOTA_POLL_INTERVAL_SECONDS
+
+    next_check = datetime.fromtimestamp(now.timestamp() + interval).astimezone()
+    boundaries = []
+    if active_end is not None:
+        boundaries.append(active_end)
+    if now.weekday() < 5:
+        for boundary_time in (reduced_start, reduced_end):
+            boundary = local_datetime(now.date(), boundary_time)
+            if boundary > now:
+                boundaries.append(boundary)
+    if boundaries:
+        next_check = min(next_check, min(boundaries))
+    return next_check
 
 
 def is_charging_status(status):
@@ -207,7 +269,7 @@ class ApiWorker(QThread):
             self.last_vehicle_refresh_request = now
             await asyncio.sleep(REFRESH_SETTLE_SECONDS)
 
-            # Recheck the sleep boundary before making the follow-up Toyota read.
+            # Recheck the active window before making the follow-up Toyota read.
             if is_within_active_period():
                 response = await self._get_electric_status(client)
                 payload = response.payload
@@ -216,10 +278,15 @@ class ApiWorker(QThread):
 
     def run(self):
         while True:
-            if not is_within_active_period():
-                time.sleep(SLEEP_CHECK_INTERVAL_SECONDS)
+            now = datetime.now().astimezone()
+            if not is_within_active_period(now):
+                next_check = next_api_check_time(now, self.last_known_charging)
+                delay = next_check.timestamp() - datetime.now().astimezone().timestamp()
+                if delay > 0:
+                    time.sleep(delay)
                 continue
 
+            charging_for_schedule = False
             try:
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
@@ -231,6 +298,7 @@ class ApiWorker(QThread):
                 battery_level = int(payload.battery_level)
                 battery = f"{battery_level}%"
                 charging = is_charging_status(payload.charging_status)
+                charging_for_schedule = charging
                 status = "Charging" if charging else "Not Charging"
 
                 # Use the AC-adjusted range as the displayed range, falling back if absent.
@@ -258,19 +326,17 @@ class ApiWorker(QThread):
                 if battery_level < LOW_BATTERY_ALERT_THRESHOLD and not charging:
                     trigger_low_battery_beep()
 
-                wait_seconds = (
-                    CHARGING_REFRESH_INTERVAL_SECONDS
-                    if charging
-                    else TOYOTA_POLL_INTERVAL_SECONDS
-                )
-
             except Exception as exc:
                 print(f"[ERROR] API Request Failed: {exc}")
                 err_msg = "Timeout" if isinstance(exc, asyncio.TimeoutError) else "API Error"
                 self.data_updated.emit("", "", "", 0, None, err_msg)
-                wait_seconds = TOYOTA_POLL_INTERVAL_SECONDS
 
-            time.sleep(wait_seconds)
+            next_check = next_api_check_time(
+                datetime.now().astimezone(), charging_for_schedule
+            )
+            delay = next_check.timestamp() - datetime.now().astimezone().timestamp()
+            if delay > 0:
+                time.sleep(delay)
 
 
 class LexusEVOverlay(QWidget):

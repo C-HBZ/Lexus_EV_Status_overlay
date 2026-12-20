@@ -50,25 +50,27 @@ The script distinguishes between two different operations:
 By default, the script:
 
 - reads Toyota's cached status every 45 minutes;
-- asks the vehicle for a fresh status if the stored vehicle data is more than two hours old;
-- asks the vehicle for fresh status every 30 minutes while the car reports that it is charging;
-- waits 30 seconds after requesting a vehicle refresh before reading the status again;
+- reads it every 30 minutes while charging, except on weekdays from 09:00 to 15:30, when reads are every two hours regardless of charging status;
+- requests a vehicle refresh when the stored data is over two hours old or the car reports charging, subject to the configured cooldowns;
+- waits 60 seconds after requesting a vehicle refresh before reading the status again;
 - prevents repeat non-charging vehicle refreshes within the configured two-hour cooldown period.
 
 These settings are intended to balance useful data freshness against unnecessary vehicle wake-ups and associated use of the car's 12-volt battery.
 
-## Sleep schedule
+The reduced weekday polling window also limits when charging/stale-data refresh logic is evaluated; existing vehicle-refresh conditions and cooldowns remain in effect.
+
+## API schedule
 
 The script can be prevented from contacting either Toyota or the vehicle outside a configured active period.
 
-The default active period is:
+The daily active period is 05:00 through 22:00 in the Raspberry Pi's local time:
 
 ```python
-ACTIVE_START_TIME = "07:00"
+ACTIVE_START_TIME = "05:00"
 ACTIVE_END_TIME = "22:00"
 ```
 
-Times use the Raspberry Pi's local system time and must be entered in 24-hour `HH:MM` format.
+The first scheduled check is at 05:00, and the final check is scheduled at 22:00. The 22:00 minute is included to allow for timer wake-up jitter; no checks are scheduled after it. If the overlay starts or restarts during the active period, it performs an initial check immediately. Times use the Raspberry Pi's configured local timezone.
 
 An overnight active period is also supported. For example:
 
@@ -79,7 +81,9 @@ ACTIVE_END_TIME = "07:00"
 
 If the start and end times are identical, the script treats the service as active all day.
 
-While outside the active period, the overlay remains open but the worker makes no Toyota API reads and sends no vehicle refresh requests. It checks once per minute to determine whether the active period has begun.
+On weekdays, checks from 09:00 to 15:30 are every two hours, regardless of charging status. At other weekday times, and throughout the active period on weekends, the existing cadence applies: every 45 minutes when not charging and every 30 minutes while charging.
+
+While outside the active period, the overlay remains open but the worker makes no Toyota API reads and sends no vehicle refresh requests.
 
 ## Audible low-battery alert
 
@@ -119,12 +123,12 @@ TOYOTA_POLL_INTERVAL_SECONDS = 45 * 60
 CHARGING_REFRESH_INTERVAL_SECONDS = 30 * 60
 MAX_DATA_AGE_SECONDS = 2 * 60 * 60
 VEHICLE_REFRESH_COOLDOWN_SECONDS = 2 * 60 * 60
-REFRESH_SETTLE_SECONDS = 30
+REFRESH_SETTLE_SECONDS = 60
 API_TIMEOUT_SECONDS = 25
 ```
 
 - `TOYOTA_POLL_INTERVAL_SECONDS`: interval between cached status reads while not charging.
-- `CHARGING_REFRESH_INTERVAL_SECONDS`: interval between vehicle refresh cycles while charging.
+- `CHARGING_REFRESH_INTERVAL_SECONDS`: charging refresh cooldown and normal polling interval while charging; weekday reduced polling overrides the polling interval during its window.
 - `MAX_DATA_AGE_SECONDS`: maximum acceptable age of vehicle-supplied data before requesting a refresh.
 - `VEHICLE_REFRESH_COOLDOWN_SECONDS`: minimum interval between non-charging vehicle refresh requests.
 - `REFRESH_SETTLE_SECONDS`: delay after requesting a refresh before re-reading data.
@@ -151,15 +155,17 @@ WINDOW_MARGIN_BOTTOM = 0
 
 These values control the overlay's size and its position relative to the bottom-left corner of the primary screen.
 
-### Sleep schedule
+### API schedule
 
 ```python
-ACTIVE_START_TIME = "07:00"
+ACTIVE_START_TIME = "05:00"
 ACTIVE_END_TIME = "22:00"
-SLEEP_CHECK_INTERVAL_SECONDS = 60
+WEEKDAY_REDUCED_START_TIME = "09:00"
+WEEKDAY_REDUCED_END_TIME = "15:30"
+WEEKDAY_REDUCED_POLL_INTERVAL_SECONDS = 2 * 60 * 60
 ```
 
-`SLEEP_CHECK_INTERVAL_SECONDS` controls how frequently the inactive worker checks whether the active period has started.
+The reduced weekday interval applies regardless of charging status. Vehicle refresh requests still follow the existing charging and stale-data rules when a check runs.
 
 ## Vehicle timestamp
 
@@ -213,7 +219,7 @@ If the script is already working on the Pi, do not reinstall or upgrade packages
 From the directory containing the script:
 
 ```bash
-python3 lexus_overlay_updated.py
+python3 lexus_overlay.py
 ```
 
 The script sets `DISPLAY=:0` if `DISPLAY` is not already present. It expects an active X11 graphical session on that display.
